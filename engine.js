@@ -21,11 +21,18 @@
 
   // --- rules ---
   const RTP = .983, CAP = 10000;
-  const TYPES = { std: { w: .55, x: 1.25 }, heavy: { w: .20, x: 1.5 }, sketchy: { w: .15, x: 2 }, slime: { w: .10, x: 1.4 } }; // survival p = 1/x, always
+  const TYPES = { std: { w: .55 }, heavy: { w: .20 }, sketchy: { w: .15 }, slime: { w: .10 } };
+  // Difficulty only changes the step size, and the chance is always 1/step, so every level returns the same 98.3%.
+  const LEVELS = {
+    easy: { std: 1.1, heavy: 1.2, sketchy: 1.4, slime: 1.15 },
+    medium: { std: 1.25, heavy: 1.5, sketchy: 2, slime: 1.4 },
+    hard: { std: 1.6, heavy: 2, sketchy: 3, slime: 1.8 },
+    extreme: { std: 2.5, heavy: 3.5, sketchy: 5, slime: 3 },
+  };
   const typeOf = r => { let a = 0; for (const k in TYPES) { a += TYPES[k].w; if (r < a) return k; } return 'std'; };
-  // One drop. Slime is a two-floor drop: it carries the whole 1.40x and the guaranteed block after it pays nothing extra,
+  // One drop. Slime is a two-floor drop: it carries the whole step and the guaranteed block after it pays nothing extra,
   // so there is no point where cashing out is worth less than 98.3%. The last drop shrinks to land exactly on the cap.
-  const odds = (type, mult) => { const x = Math.min(TYPES[type].x, CAP / mult); return { x, p: 1 / x }; };
+  const odds = (type, mult, level = 'medium') => { const x = Math.min(LEVELS[level][type], CAP / mult); return { x, p: 1 / x }; };
 
   class Server {
     constructor(o = {}) { this.rand = o.rand || (() => toHex(crypto.getRandomValues(new Uint8Array(32)))); this.clientSeed = o.clientSeed || 'topple'; this.nonce = 0; this.balance = o.balance ?? 100000; this.rotate(); this.r = null; } // money in cents
@@ -33,11 +40,11 @@
     _type(f) { return typeOf(float(this.seed, this.clientSeed, this.nonce, f * 2)); }
     _roll(f) { return float(this.seed, this.clientSeed, this.nonce, f * 2 + 1); }
     _queue() { const r = this.r, q = []; for (let i = 1; i <= 3; i++) q.push(this._type(r.floor + i)); return q; }
-    _pub(x = {}) { const r = this.r; return { floor: r.floor, mult: r.mult, payout: Math.floor(r.bet * r.mult + 1e-7), queue: this._queue(), next: odds(this._type(r.floor + 1), r.mult), balance: this.balance, over: !r.live, ...x }; }
-    start(bet) { if (this.r && this.r.live) throw Error('ROUND_OPEN'); if (!Number.isInteger(bet) || bet < 1) throw Error('BAD_BET'); if (bet > this.balance) throw Error('NO_FUNDS'); this.balance -= bet; this.nonce++; this.r = { bet, floor: 0, mult: RTP, live: true }; return this._pub({ hash: this.hash, nonce: this.nonce }); }
+    _pub(x = {}) { const r = this.r; return { floor: r.floor, mult: r.mult, payout: Math.floor(r.bet * r.mult + 1e-7), queue: this._queue(), level: r.level, next: odds(this._type(r.floor + 1), r.mult, r.level), balance: this.balance, over: !r.live, ...x }; }
+    start(bet, level = 'medium') { if (this.r && this.r.live) throw Error('ROUND_OPEN'); if (!Number.isInteger(bet) || bet < 1) throw Error('BAD_BET'); if (!Object.hasOwn(LEVELS, level)) throw Error('BAD_LEVEL'); if (bet > this.balance) throw Error('NO_FUNDS'); this.balance -= bet; this.nonce++; this.r = { bet, level, floor: 0, mult: RTP, live: true }; return this._pub({ hash: this.hash, nonce: this.nonce }); }
     drop() {
       const r = this.r; if (!r || !r.live) throw Error('NO_ROUND');
-      const f = r.floor + 1, type = this._type(f), roll = this._roll(f), { x, p } = odds(type, r.mult), survived = roll < p;
+      const f = r.floor + 1, type = this._type(f), roll = this._roll(f), { x, p } = odds(type, r.mult, r.level), survived = roll < p;
       if (!survived) { r.live = false; const fl = r.floor; const q = this._queue(); r.mult = 0; return { survived, type, drama_tier: type === 'slime' ? 'slime_splat' : 'collapse', floor: fl, mult: 0, payout: 0, queue: q, balance: this.balance, over: true }; }
       r.mult *= x; r.floor = f; let free = null; if (type === 'slime' && r.mult < CAP - 1e-6) { free = this._type(f + 1); r.floor = f + 1; }
       const tier = type === 'slime' ? 'slime_cinch' : roll > p - .05 ? 'near_miss' : 'clean';
@@ -46,6 +53,6 @@
     }
     cashout() { const r = this.r; if (!r || !r.live || !r.floor) throw Error('NO_CASHOUT'); r.live = false; const pay = Math.floor(r.bet * r.mult + 1e-7); this.balance += pay; return this._pub({ cashed: pay }); }
   }
-  const api = { Server, TYPES, RTP, CAP, odds, typeOf, float, sha256: s => toHex(sha256(enc.encode(s))), hmacHex: (k, m) => toHex(hmac(k, m)) };
+  const api = { Server, TYPES, LEVELS, RTP, CAP, odds, typeOf, float, sha256: s => toHex(sha256(enc.encode(s))), hmacHex: (k, m) => toHex(hmac(k, m)) };
   if (typeof module !== 'undefined') module.exports = api; else root.ToppleEngine = api;
 })(this);
