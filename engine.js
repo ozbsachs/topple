@@ -21,38 +21,50 @@
 
   // --- rules ---
   const RTP = .983, CAP = 10000;
-  const TYPES = { std: { w: .55 }, heavy: { w: .20 }, sketchy: { w: .15 }, slime: { w: .10 } };
+  const TYPES = { std: { w: .40 }, heavy: { w: .16 }, sketchy: { w: .13 }, slime: { w: .09 }, gold: { w: .11 }, bunker: { w: .022 }, rocket: { w: .022 }, bank: { w: .022 }, mine: { w: .022 }, beacon: { w: .022 } };
   // Difficulty only changes the step size, and the chance is always 1/step, so every level returns the same 98.3%.
   const LEVELS = {
-    easy: { std: 1.1, heavy: 1.2, sketchy: 1.4, slime: 1.15 },
-    medium: { std: 1.25, heavy: 1.5, sketchy: 2, slime: 1.4 },
-    hard: { std: 1.6, heavy: 2, sketchy: 3, slime: 1.8 },
-    extreme: { std: 2.5, heavy: 3.5, sketchy: 5, slime: 3 },
+    easy: { std: 1.1, heavy: 1.2, sketchy: 1.4, slime: 1.15, gold: 3 },
+    medium: { std: 1.25, heavy: 1.5, sketchy: 2, slime: 1.4, gold: 5 },
+    hard: { std: 1.6, heavy: 2, sketchy: 3, slime: 1.8, gold: 7 },
+    extreme: { std: 2.5, heavy: 3.5, sketchy: 5, slime: 3, gold: 10 },
   };
+  // Power houses cannot fall and do not change the multiplier. What they do:
+  // bunker: one safe floor. rocket: three safe floors. bank: pays half the win out now, the rest rides.
+  // mine: the next block is gold. beacon: the next three blocks are Steady.
+  const POWERS = ['bunker', 'rocket', 'bank', 'mine', 'beacon'], isPower = t => POWERS.includes(t), special = t => t === 'gold' || isPower(t);
   const typeOf = r => { let a = 0; for (const k in TYPES) { a += TYPES[k].w; if (r < a) return k; } return 'std'; };
+  // The drawn type, after what earlier blocks did to it. a[k] = final type of block k, counted from 1.
+  const settle = (raw, k, a) => a[k - 1] === 'mine' ? 'gold' : a[k - 1] === 'beacon' || a[k - 2] === 'beacon' || a[k - 3] === 'beacon' ? 'std' : (k === 1 || a[k - 1] === 'slime') && special(raw) ? 'std' : raw;
   // One drop. Slime is a two-floor drop: it carries the whole step and the guaranteed block after it pays nothing extra,
   // so there is no point where cashing out is worth less than 98.3%. The last drop shrinks to land exactly on the cap.
-  const odds = (type, mult, level = 'medium') => { const x = Math.min(LEVELS[level][type], CAP / mult); return { x, p: 1 / x }; };
+  // lim is what is left under the 10,000x cap once banked money is counted.
+  const odds = (type, mult, level = 'medium', lim = CAP) => { const x = isPower(type) ? 1 : Math.min(LEVELS[level][type], lim / mult); return { x, p: 1 / x }; };
 
   class Server {
     constructor(o = {}) { this.rand = o.rand || (() => toHex(crypto.getRandomValues(new Uint8Array(32)))); this.clientSeed = o.clientSeed || 'topple'; this.nonce = 0; this.balance = o.balance ?? 100000; this.rotate(); this.r = null; } // money in cents
     rotate() { const old = this.seed; this.seed = this.rand(); this.hash = toHex(sha256(enc.encode(this.seed))); this.nonce = 0; return old; }
-    _type(f) { return typeOf(float(this.seed, this.clientSeed, this.nonce, f * 2)); }
-    _roll(f) { return float(this.seed, this.clientSeed, this.nonce, f * 2 + 1); }
-    _queue() { const r = this.r, q = []; for (let i = 1; i <= 3; i++) q.push(this._type(r.floor + i)); return q; }
-    _pub(x = {}) { const r = this.r; return { floor: r.floor, mult: r.mult, payout: Math.floor(r.bet * r.mult + 1e-7), queue: this._queue(), level: r.level, next: odds(this._type(r.floor + 1), r.mult, r.level), balance: this.balance, over: !r.live, ...x }; }
-    start(bet, level = 'medium') { if (this.r && this.r.live) throw Error('ROUND_OPEN'); if (!Number.isInteger(bet) || bet < 1) throw Error('BAD_BET'); if (!Object.hasOwn(LEVELS, level)) throw Error('BAD_LEVEL'); if (bet > this.balance) throw Error('NO_FUNDS'); this.balance -= bet; this.nonce++; this.r = { bet, level, floor: 0, mult: RTP, live: true }; return this._pub({ hash: this.hash, nonce: this.nonce }); }
-    drop() {
+    _type(k) { const a = this.r.types; for (let i = a.length; i <= k; i++) a[i] = settle(typeOf(float(this.seed, this.clientSeed, this.nonce, i * 2)), i, a); return a[k]; }
+    _roll(k) { return float(this.seed, this.clientSeed, this.nonce, k * 2 + 1); }
+    _lim() { return CAP - this.r.banked / this.r.bet; }
+    _queue() { const r = this.r, q = []; for (let i = 1; i <= 3; i++) q.push(this._type(r.k + i)); return q; }
+    _pub(x = {}) { const r = this.r, q = this._queue(); return { floor: r.floor, block: r.k, mult: r.mult, payout: Math.floor(r.bet * r.mult + 1e-7), banked: r.banked, queue: q, level: r.level, next: odds(q[0], r.mult, r.level, this._lim()), canSkip: r.live && r.floor > 0 && q[0] === 'gold', balance: this.balance, over: !r.live, ...x }; }
+    start(bet, level = 'medium') { if (this.r && this.r.live) throw Error('ROUND_OPEN'); if (!Number.isInteger(bet) || bet < 1) throw Error('BAD_BET'); if (!Object.hasOwn(LEVELS, level)) throw Error('BAD_LEVEL'); if (bet > this.balance) throw Error('NO_FUNDS'); this.balance -= bet; this.nonce++; this.r = { bet, level, floor: 0, k: 0, mult: RTP, banked: 0, types: [null], live: true }; return this._pub({ hash: this.hash, nonce: this.nonce }); }
+    drop() { // k counts blocks used, floor counts height
       const r = this.r; if (!r || !r.live) throw Error('NO_ROUND');
-      const f = r.floor + 1, type = this._type(f), roll = this._roll(f), { x, p } = odds(type, r.mult, r.level), survived = roll < p;
-      if (!survived) { r.live = false; const fl = r.floor; const q = this._queue(); r.mult = 0; return { survived, type, drama_tier: type === 'slime' ? 'slime_splat' : 'collapse', floor: fl, mult: 0, payout: 0, queue: q, balance: this.balance, over: true }; }
-      r.mult *= x; r.floor = f; let free = null; if (type === 'slime' && r.mult < CAP - 1e-6) { free = this._type(f + 1); r.floor = f + 1; }
-      const tier = type === 'slime' ? 'slime_cinch' : roll > p - .05 ? 'near_miss' : 'clean';
-      if (r.mult >= CAP - 1e-6) { r.mult = CAP; return { ...this.cashout(), survived, type, free, drama_tier: tier, capped: true }; }
-      return this._pub({ survived, type, free, drama_tier: tier });
+      const k = r.k + 1, type = this._type(k), roll = this._roll(k), lim = this._lim(), { x, p } = odds(type, r.mult, r.level, lim), survived = roll < p;
+      if (!survived) { r.live = false; const q = this._queue(); r.mult = 0; return { survived, type, drama_tier: type === 'slime' ? 'slime_splat' : 'collapse', floor: r.floor, mult: 0, payout: 0, banked: r.banked, queue: q, balance: this.balance, over: true }; }
+      r.mult *= x; r.k = k; r.floor++; const capped = r.mult >= lim - 1e-6; let free = [], paid = 0;
+      if (type === 'slime' && !capped) { free = [this._type(k + 1)]; r.k++; r.floor++; }
+      if (type === 'rocket') { free = ['std', 'std']; r.floor += 2; }
+      if (type === 'bank') { paid = Math.floor(r.bet * r.mult / 2 + 1e-7); r.mult -= paid / r.bet; r.banked += paid; this.balance += paid; }
+      const tier = type === 'slime' ? 'slime_cinch' : type === 'gold' ? 'gold' : isPower(type) ? 'power' : roll > p - .05 ? 'near_miss' : 'clean', out = { survived, type, free, paid, drama_tier: tier };
+      if (capped) { r.mult = lim; return { ...this.cashout(), ...out, capped }; }
+      return this._pub(out);
     }
-    cashout() { const r = this.r; if (!r || !r.live || !r.floor) throw Error('NO_CASHOUT'); r.live = false; const pay = Math.floor(r.bet * r.mult + 1e-7); this.balance += pay; return this._pub({ cashed: pay }); }
+    skip() { const r = this.r; if (!r || !r.live || !r.floor || this._type(r.k + 1) !== 'gold') throw Error('NO_SKIP'); r.k++; return this._pub({ skipped: true }); } // gold only, never after seeing its result
+    cashout() { const r = this.r; if (!r || !r.live || !r.floor) throw Error('NO_CASHOUT'); r.live = false; const pay = Math.floor(r.bet * r.mult + 1e-7); this.balance += pay; return this._pub({ cashed: pay, total: pay + r.banked, totalMult: r.mult + r.banked / r.bet }); }
   }
-  const api = { Server, TYPES, LEVELS, RTP, CAP, odds, typeOf, float, sha256: s => toHex(sha256(enc.encode(s))), hmacHex: (k, m) => toHex(hmac(k, m)) };
+  const api = { Server, TYPES, LEVELS, POWERS, isPower, settle, RTP, CAP, odds, typeOf, float, sha256: s => toHex(sha256(enc.encode(s))), hmacHex: (k, m) => toHex(hmac(k, m)) };
   if (typeof module !== 'undefined') module.exports = api; else root.ToppleEngine = api;
 })(this);
