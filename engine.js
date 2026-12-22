@@ -20,7 +20,7 @@
   const float = (s, c, n, step) => { const h = hmac(s, `${c}:${n}:${step}`); return (((h[0] << 24 | h[1] << 16 | h[2] << 8 | h[3]) >>> 0) * 1048576 + (h[4] << 12 | h[5] << 4 | h[6] >> 4)) / 4503599627370496; };
 
   // --- rules ---
-  const RTP = .983, CAP = 10000;
+  const RTP = .983, CAP = 10000, CLOSE = .35;
   const TYPES = { std: { w: .40 }, heavy: { w: .16 }, sketchy: { w: .13 }, slime: { w: .09 }, gold: { w: .11 }, bunker: { w: .0275 }, rocket: { w: .0275 }, mine: { w: .0275 }, beacon: { w: .0275 } };
   // Difficulty only changes the step size, and the chance is always 1/step, so every level returns the same 98.3%.
   const LEVELS = {
@@ -47,21 +47,29 @@
     _roll(k) { return float(this.seed, this.clientSeed, this.nonce, k * 2 + 1); }
     _queue() { const r = this.r, q = []; for (let i = 1; i <= 3; i++) q.push(this._type(r.k + i)); return q; }
     _pub(x = {}) { const r = this.r, q = this._queue(); return { floor: r.floor, block: r.k, mult: r.mult, payout: Math.floor(r.bet * r.mult + 1e-7), queue: q, level: r.level, next: odds(q[0], r.mult, r.level), canSkip: r.live && r.floor > 0 && q[0] === 'gold', balance: this.balance, over: !r.live, ...x }; }
-    start(bet, level = 'medium') { if (this.r && this.r.live) throw Error('ROUND_OPEN'); if (!Number.isInteger(bet) || bet < 1) throw Error('BAD_BET'); if (!Object.hasOwn(LEVELS, level)) throw Error('BAD_LEVEL'); if (bet > this.balance) throw Error('NO_FUNDS'); this.balance -= bet; this.nonce++; this.r = { bet, level, floor: 0, k: 0, mult: RTP, types: [null], live: true }; return this._pub({ hash: this.hash, nonce: this.nonce }); }
+    start(bet, level = 'medium') { if (this.r && this.r.live) throw Error('ROUND_OPEN'); if (!Number.isInteger(bet) || bet < 1) throw Error('BAD_BET'); if (!Object.hasOwn(LEVELS, level)) throw Error('BAD_LEVEL'); if (bet > this.balance) throw Error('NO_FUNDS'); this.balance -= bet; this.nonce++; this.r = { seed: this.seed, bet, level, floor: 0, k: 0, mult: RTP, types: [null], live: true }; return this._pub({ hash: this.hash, nonce: this.nonce }); }
     drop() { // k counts blocks used, floor counts height
       const r = this.r; if (!r || !r.live) throw Error('NO_ROUND');
       const k = r.k + 1, type = this._type(k), roll = this._roll(k), { x, p } = odds(type, r.mult, r.level), survived = roll < p;
-      if (!survived) { r.live = false; const q = this._queue(); r.mult = 0; return { survived, type, drama_tier: type === 'slime' ? 'slime_splat' : 'collapse', floor: r.floor, mult: 0, payout: 0, queue: q, balance: this.balance, over: true }; }
+      // How close the roll was, 0 = a hair from going the other way. Spread evenly for wins and falls, so a close call holds exactly as often as p says.
+      const edge = p >= 1 ? null : survived ? (p - roll) / p : (roll - p) / (1 - p);
+      if (!survived) { r.live = false; const q = this._queue(); r.mult = 0; return { survived, type, edge, drama_tier: type === 'slime' ? 'slime_splat' : 'collapse', floor: r.floor, mult: 0, payout: 0, queue: q, balance: this.balance, over: true }; }
       r.mult *= x; r.k = k; r.floor++; const capped = r.mult >= CAP - 1e-6; let free = [];
-      if (type === 'slime' && !capped) { free = [this._type(k + 1)]; r.k++; r.floor++; }
+      if (!capped) for (let t = type; t === 'slime'; r.k++, r.floor++) free.push(t = this._type(r.k + 1)); // a free slime grabs the next block too, until something else lands
       if (type === 'rocket') { free = ['std', 'std']; r.floor += 2; }
-      const tier = type === 'slime' ? 'slime_cinch' : type === 'gold' ? 'gold' : isPower(type) ? 'power' : roll > p - .05 ? 'near_miss' : 'clean', out = { survived, type, free, drama_tier: tier };
+      const tier = type === 'slime' ? 'slime_cinch' : type === 'gold' ? 'gold' : isPower(type) ? 'power' : edge < CLOSE ? 'near_miss' : 'clean', out = { survived, type, edge, free, drama_tier: tier };
       if (capped) { r.mult = CAP; return { ...this.cashout(), ...out, capped }; }
       return this._pub(out);
     }
     skip() { const r = this.r; if (!r || !r.live || !r.floor || this._type(r.k + 1) !== 'gold') throw Error('NO_SKIP'); r.k++; return this._pub({ skipped: true }); } // gold only, never after seeing its result
     cashout() { const r = this.r; if (!r || !r.live || !r.floor) throw Error('NO_CASHOUT'); r.live = false; const pay = Math.floor(r.bet * r.mult + 1e-7); this.balance += pay; return this._pub({ cashed: pay }); }
+    // After a cash out only: what the rest of this tower would have done, passing on every gold house. Pays nothing and changes nothing.
+    peek() {
+      const r = this.r; if (!r || r.live || !r.mult || r.seed !== this.seed) throw Error('NO_PEEK'); const out = []; let k = r.k, mult = r.mult, floor = r.floor;
+      while (mult < CAP - 1e-6) { k++; const type = this._type(k); if (type === 'gold') continue; const { x, p } = odds(type, mult, r.level), survived = this._roll(k) < p; if (!survived) { out.push({ type, survived, mult, floor, free: [] }); break; } mult = Math.min(CAP, mult * x); floor++; let free = []; if (mult < CAP - 1e-6) for (let t = type; t === 'slime'; k++, floor++) free.push(t = this._type(k + 1)); if (type === 'rocket') { free = ['std', 'std']; floor += 2; } out.push({ type, survived, mult, floor, free }); }
+      return out;
+    }
   }
-  const api = { Server, TYPES, LEVELS, POWERS, isPower, settle, RTP, CAP, odds, typeOf, float, sha256: s => toHex(sha256(enc.encode(s))), hmacHex: (k, m) => toHex(hmac(k, m)) };
+  const api = { Server, TYPES, LEVELS, POWERS, isPower, settle, RTP, CAP, CLOSE, odds, typeOf, float, sha256: s => toHex(sha256(enc.encode(s))), hmacHex: (k, m) => toHex(hmac(k, m)) };
   if (typeof module !== 'undefined') module.exports = api; else root.ToppleEngine = api;
 })(this);
