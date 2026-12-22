@@ -275,7 +275,7 @@ function drawLight() { // the lighthouse sweeps its lamp once
 function step(ms) {
   const T = ms / 1000, real = Math.max(.001, T - last || .016), dt = Math.min(.04, real); last = Math.max(last, T); now += Math.min(.25, real) * spd * hurry * (T < slowT ? .3 : 1); idle += dt; // on a slow device the drop still takes real time
   for (const t of [...tws]) { const k = clamp((now - t.t0) / t.d, 0, 1); t.fn(t.ease(k), k); if (k >= 1) { tws.delete(t); t.r(); } }
-  const tgt = Math.max(0, topY); zf += (ZF - zf) * (1 - Math.exp(-dt * 3)); gale += (LV[level].wind - gale) * (1 - Math.exp(-dt * 2.2)); blow += dt * (90 + gale * 900) * (.85 + .15 * Math.sin(idle * .8)); snd.wind(gale, clamp(prog / (zf * 3), 0, 1)); camV += ((tgt - cam) * 62 - camV * 15) * dt; cam += camV * dt; prog += (floorN - prog) * (1 - Math.exp(-dt * 4.5)); shake *= Math.exp(-dt * 7); zoomV += ((zoomTo - zoom) * 130 - zoomV * 15) * dt; zoom = clamp(zoom + zoomV * dt, 1, 1.3);
+  const tgt = Math.max(0, topY); zf += (ZF - zf) * (1 - Math.exp(-dt * 3)); gale += (LV[level].wind - gale) * (1 - Math.exp(-dt * 2.2)); blow += dt * (90 + gale * 900) * (.85 + .15 * Math.sin(idle * .8)); snd.wind(gale, clamp(prog / (zf * 3), 0, 1)); camV += ((tgt - cam) * 62 - camV * 15) * dt; const c0 = cam; cam += camV * dt; { const c = (cam - c0) * S; for (const d of debris) d.y += c; for (const q of parts) q.y += c; } prog += (floorN - prog) * (1 - Math.exp(-dt * 4.5)); shake *= Math.exp(-dt * 7); zoomV += ((zoomTo - zoom) * 130 - zoomV * 15) * dt; zoom = clamp(zoom + zoomV * dt, 1, 1.3);
   ANCH = PLAY * lerp(phone ? .74 : .72, phone ? .62 : .56, clamp(prog / 2.5, 0, 1)); g.setTransform(DPR, 0, 0, DPR, 0, 0); g.imageSmoothingQuality = 'high'; g.fillStyle = '#07090F'; g.fillRect(0, 0, W, H);
   const zs = zoom * (1 + shake * .0032), fy = clamp(tip.y || H / 2, H * .25, H * .6); g.save(); g.translate(CX + (Math.sin(T * 67) + Math.sin(T * 41) * .6) * shake * .6, fy + (Math.cos(T * 59) + Math.sin(T * 83) * .5) * shake * .7); g.rotate(Math.sin(T * 47) * shake * .0009); g.scale(zs, zs); g.translate(-CX, -fy); backdrop();
   if (burst) { const k = (now - burst.t) / .8; if (k >= 1) burst = null; else { halo(tip.x, sy(burst.y), 620 * S, burst.kind, 1 - k); g.strokeStyle = burst.kind === 'gold' ? `rgba(255,200,61,${(1 - k) * .9})` : `rgba(255,255,255,${(1 - k) * .7})`; g.lineWidth = 7 * S * (1 - k); g.beginPath(); g.arc(tip.x, sy(burst.y), (90 + 330 * eo(k)) * S, 0, 7); g.stroke(); } }
@@ -344,7 +344,7 @@ const refill = q => { while (vis.length > q.length) vis.pop(); q.forEach((t, i) 
 const raise = async () => { if (vis[0].t === 'gold') { snd.gold(); if (!tower.length || ROOM[tower.at(-1).id].t !== 'mine') banner('Gold house', `Pays ${cur.next.x < 10 ? +cur.next.x.toFixed(2) : Math.round(cur.next.x)}x, ${cur.next.p < .5 ? '1 in ' + Math.round(1 / cur.next.p) + ' lands' : Math.round(cur.next.p * 100) + '% to land'}`, 'gold'); } hang = { id: vis[0].id, k: 0, sw: 1 }; const h = hang; await tween(.24, t => h.k = t, eo); };
 function setLevel(l) { if (st === 'live' || busy || ghost || l === level) return; level = l; store.set('level', l); ZF = LV[l].zone; best = bests[l] || 0; if (tower.length) { tower = []; wrap = null; topY = floorN = lean = 0; cam = Math.min(cam, 900); } snd.unlock(); snd.tick(); $('#hint').textContent = LV[l].say; $('#hint').classList.add('on'); if ($('#info').classList.contains('on')) info(); ui(); }
 async function start() {
-  if (busy || st === 'live') return; if (bet() > srv.balance) return; hideWin(); snd.unlock(); busy = true; closeAll(); $('#hint').classList.remove('on');
+  if (crumble) hurry = 2.2; if (busy || st === 'live') return; if (bet() > srv.balance) return; hideWin(); snd.unlock(); busy = true; closeAll(); $('#hint').classList.remove('on');
   canRest = false; if (ghost) { ghost.stop = true; hurry = 5; await ghost.p; }
   try { cur = srv.start(bet(), level); } catch { busy = false; return; } st = 'live'; rollBal(srv.balance, .25); snd.tick(); bigV = 1; big(1, 'First drop', '', 0); zoomTo = 1;
   const old = tower.length; if (old && topY > 0) puff(CX, tip.y, 6); tower = []; debris = []; wrap = null; badge = 0; lean = 0; topY = 0; floorN = 0; if (cam > 900) { cam = 900; } vis = []; refill(cur.queue); ui(); await raise(); busy = false; await drop();
@@ -398,16 +398,21 @@ async function skip() { // send a gold house away, free
   if (st !== 'live' || busy || !cur.canSkip) return; busy = true; cur = { ...cur, ...srv.skip() }; snd.whoosh(); const h = hang; vis.shift(); refill(cur.queue); ui(); if (h) await tween(.2, t => h.k = 1 - t, ei); await raise(); busy = false; buffered = 0; ui();
 }
 async function topple(r, me, on) {
-  const had = bigV; if (on) { slideOff(on); if (!calm) slowT = last + .25; kick(34, 1.2); snd.crash(); } else { const s = Math.random() < .5 ? -1 : 1, slime = r.drama_tier === 'slime_splat', w = ROOM[me.id].w; await fall(me.id, s * w * .44); const y = sy(topY); if (!calm) slowT = last + .32; kick(40, 1.6); snd.crash(slime);
-  puff(CX, y, 14, 'puff1', { r: 90 * S, v: 330, s: .7 }); if (slime) puff(CX, y, 12, 'splat', { all: 1, s: .3, v: 420, g: 1100, up: 200, d: .8 });
-  debris.push({ id: me.id, x: CX + s * w * .44 * S, y: y - ROOM[me.id].h / 2 * S, vx: s * 420 * S, vy: -220 * S, a: 0, va: s * 5 }); const n = Math.min(slime ? 2 : 5, tower.length);
-  for (let i = 0; i < n; i++) { const b = tower.pop(), h = ROOM[b.id].h; topY -= h; const q = i % 2 ? -s : s; debris.push({ id: b.id, x: CX + b.x * S, y: sy(b.y + h / 2), vx: (q * (160 + Math.random() * 330)) * S, vy: (-520 + i * 60 - Math.random() * 200) * S, a: lean, va: q * (2 + Math.random() * 4.5) }); }
-  } floorN = tower.length; wrap = null; hang = null; lean = 0; st = 'idle'; cur = { ...r }; vis = []; big(had, r.floor ? 'Fell after ' + floorsTxt(r.floor) : 'Fell on the first block', 'bad', 0); past(0); zoomTo = 1; ui(); await wait(.45); busy = false; ui();
+  const had = bigV, slime = r.drama_tier === 'slime_splat'; let s = Math.random() < .5 ? -1 : 1; if (on) { s = Math.sign(on.ta) || s; slideOff(on); if (!calm) slowT = last + .25; }
+  else { const w = ROOM[me.id].w; await fall(me.id, s * w * .44); const y = sy(topY); if (!calm) slowT = last + .32; puff(CX, y, 14, 'puff1', { r: 90 * S, v: 330, s: .7 }); if (slime) puff(CX, y, 12, 'splat', { all: 1, s: .3, v: 420, g: 1100, up: 200, d: .8 }); debris.push({ id: me.id, x: CX + s * w * .44 * S, y: y - ROOM[me.id].h / 2 * S, vx: s * 420 * S, vy: -220 * S, a: 0, va: s * 5 }); }
+  hang = null; st = 'idle'; cur = { ...r }; vis = []; big(had, r.floor ? 'Fell after ' + floorsTxt(r.floor) : 'Fell on the first block', 'bad', 0); past(0); ui(); kick(on ? 34 : 40, on ? 1.2 : 1.6); snd.crash(slime); await collapse(s); busy = false; ui();
 }
-// the house leaves the edge it was hanging from and takes the top of the tower with it
+// every house comes down, top first, and the camera follows the fall back to the rooftop
+let crumble = false;
+async function collapse(s) {
+  crumble = true; wrap = null; zoomTo = 1; const n = tower.length; let i = 0;
+  const pop = () => { const b = tower.pop(), h = ROOM[b.id].h, q = i % 2 ? -s : s, y = sy(b.y + h / 2); topY = b.y; floorN = tower.length; debris.push({ id: b.id, x: CX + b.x * S, y, vx: q * (140 + Math.random() * 340) * S, vy: (-420 + Math.min(i, 5) * 50 - Math.random() * 200) * S, a: lean, va: q * (1.8 + Math.random() * 4) }); if (i % 2 === 0) puff(CX + b.x * S, y, 6, 'puff1', { r: 80 * S, v: 260, s: .65 }); if (i && i % 4 === 0) kick(16); i++; };
+  if (n) await tween(clamp(.12 + n * .045, .16, 1.1), k => { while (i < Math.ceil(n * k)) pop(); }); topY = floorN = lean = 0;
+  for (let t = 0; t < 40 && cam > 25; t++) await wait(.04); await wait(.3); crumble = false; if (!ghost) hurry = 1;
+}
+// the house leaves the edge it was hanging from
 function slideOff(b) {
   const h = ROOM[b.id].h, s = Math.sign(b.ta) || 1, a = b.ta, cx = b.x + b.px - b.px * Math.cos(a) + h / 2 * Math.sin(a), cy = -b.px * Math.sin(a) - h / 2 * Math.cos(a); tower.pop(); debris.push({ id: b.id, x: CX + cx * S, y: sy(b.y) + cy * S, vx: s * 230 * S, vy: 60 * S, a, va: s * 3.4 }); puff(CX + b.x * S, sy(b.y), 10, 'puff1', { r: 70 * S });
-  for (let i = 0; i < 2 && tower.length; i++) { const q = tower.pop(), z = ROOM[q.id].h; topY -= z; debris.push({ id: q.id, x: CX + q.x * S, y: sy(q.y + z / 2), vx: (i ? -s : s) * (150 + Math.random() * 200) * S, vy: (-260 - Math.random() * 160) * S, a: lean, va: (i ? -s : s) * (1.5 + Math.random() * 2) }); }
 }
 // after a cash out, on request: play the same tower on to its end. No money moves and nothing is counted.
 async function seeRest() {
@@ -416,7 +421,7 @@ async function seeRest() {
   try {
     for (const d of list) {
       if (G.stop) break; const id = pick(d.type), h = hang = { id, k: 0, sw: .3 }, dx = (Math.random() - .5) * 20; await tween(.16 * q, t => h.k = t, eo); if (G.stop) break; await fall(id, d.survived ? dx : ROOM[id].w * .42, .24 * q); if (G.stop) break;
-      if (!d.survived) { const b = { id, x: ROOM[id].w * .42, y: topY, sq: 0, ta: .3, px: 0 }; tower.push(b); slideOff(b); floorN = tower.length; kick(24, 1); snd.crash(); break; }
+      if (!d.survived) { const b = { id, x: ROOM[id].w * .42, y: topY, sq: 0, ta: .3, px: 0 }; tower.push(b); slideOff(b); kick(24, 1); snd.crash(); await collapse(1); break; }
       land(id, dx, null, true); n++; big(d.mult, 'If you had stayed', '', .12); for (const t of d.free) { const f = pick(t); falling = { id: f, x: CX, y: -20, a: 0, s: 1 }; await tween(.14 * q, k => { falling.y = lerp(-20, sy(topY), k); falling.x = axis.x; }, ei); falling = null; land(f, 0, null, true); } await wait(.05);
     }
     if (!G.stop) { big(took, end.survived ? 'It went all the way to ' + mx(end.mult) : n ? `It went on to ${mx(end.mult)}, then fell` : 'Good call. The next house fell', 'win', 0); await wait(.3); }
@@ -442,7 +447,7 @@ const snd = (() => {
     thud(t) { if (t === 'heavy') play('land2', 1, any()); else play('land', .85, any() + Math.min(.12, floorN * .008)); if (t === 'sketchy') play('creak', .3, 1.35); },
     creak() { play('creak', .95, any()); }, snap() { play('land', .7, .85); }, squelch() { play('slime', .9, any()); }, ding() { play('note', .4, 1.5); },
     up(m) { const k = clamp(Math.log2(Math.max(1, m)) * 2.2, 0, 14) | 0, sc = [0, 2, 4, 7, 9]; play('note', .34, 2 ** ((sc[k % 5] + 12 * (k / 5 | 0)) / 12) * .75, .03); }, rise() { play('gust', .6, .8); }, sting() { [1, 1.26, 1.5].forEach((q, i) => play('note', .3, q, .35 + i * .09)); },
-    crash(sl) { play('crash', 1, any()); play('land2', .8, .8); if (sl) play('slime', .8, .9); }, coins() { play('cash', .6); }, gold() { play('gold', .75); }, power(t) { play(t === 'rocket' ? 'rocket' : 'power', .85); }, beat(v) { play('beat', v * (auto.on ? .5 : 1)); },
+    crash(sl) { play('crash', .55, any()); play('land2', .38, .8); if (sl) play('slime', .6, .9); }, coins() { play('cash', .6); }, gold() { play('gold', .75); }, power(t) { play(t === 'rocket' ? 'rocket' : 'power', .85); }, beat(v) { play('beat', v * (auto.on ? .5 : 1)); },
     win(m) { play('cash', .95); if (m >= 10) play('big', 1); },
   };
 })();
@@ -462,5 +467,5 @@ function boot() {
   size(); ui(); requestAnimationFrame(frame); document.body.classList.add('ready');
 }
 Promise.all([load(), ...['800 20px Inter'].map(f => document.fonts.load(f).catch(() => {}))]).then(boot);
-window.TOPPLE = { srv, snd, get s() { return { level, gale, st, busy, floorN, cur, best, xp, tower: tower.length, lean, vis: vis.map(v => v.t), bal: srv.balance, shownBal }; }, set floors(n) { prog = n; }, go, cash, skip, seeRest, get tee() { return tee; }, get ghost() { return !!ghost; }, setLevel, setMode, runAuto, auto, get cam() { return { shake, zoom, tension: tension(), spd }; },  set xpv(n) { xp = n; } };
+window.TOPPLE = { srv, snd, get s() { return { level, gale, st, busy, floorN, cur, best, xp, tower: tower.length, lean, vis: vis.map(v => v.t), bal: srv.balance, shownBal }; }, set floors(n) { prog = n; }, go, cash, skip, seeRest, get tee() { return tee; }, get ghost() { return !!ghost; }, setLevel, setMode, runAuto, auto, get cam() { return { y: cam, shake, zoom, tension: tension(), spd }; },  set xpv(n) { xp = n; } };
 </script></body></html>
