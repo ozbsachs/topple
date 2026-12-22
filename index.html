@@ -353,7 +353,7 @@ async function fall(id, dx, dur = .36) { // the hook lets go
   const rot = swing() * (hang?.sw ?? 1), y1 = () => sy(topY), hs = phone ? .8 : .9, arm = hangY(id) + 30, y0 = arm * Math.cos(rot) - 30, x0 = CX - arm * Math.sin(rot); if (hang) hang.gone = 1; snd.whoosh(); falling = { id, x: x0, y: y0, a: rot, s: hs };
   await tween(dur, (t, k) => { falling.y = lerp(y0, y1(), t); falling.x = lerp(x0, axis.x + dx * S, k); falling.a = lerp(rot, axis.a, k); falling.s = lerp(hs, 1, Math.min(1, k * 1.6)); }, ei); falling = null; const h = hang; tween(.16, t => { if (h) h.k = 1 - t; }).then(() => { if (hang === h) hang = null; });
 }
-let hurry = 1, tee = false, ghost = null, canRest = false;
+let hurry = 1, tee = false, teeRow = 0, ghost = null, canRest = false;
 // A close call: the house lands on the edge, rocks, hangs there, then holds or slides off. Both endings share every move up to the last one.
 async function teeter(id, holds, c) { // c: 0 = as close as it gets, 1 = just close enough to wobble
   tee = true; const s = Math.random() < .5 ? -1 : 1, r = ROOM[id], top = tower[tower.length - 1], half = top ? ROOM[top.id].w / 2 : 0, dx = top ? s * half * (phone ? .6 : .86) : s * 13, hop = Math.random() < .5, x0 = hop ? dx * .3 : dx, io = t => t < .5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t);
@@ -372,7 +372,7 @@ let brk = false, base = 0; // base = best when the round began
 async function drop() {
   if (st !== 'live') return; if (busy) { if (tee) hurry = 2.2; else buffered = now; return; } busy = true; if (!cur.floor) { brk = false; base = best; } const me = vis[0], was = cur.mult; const r = srv.drop(); ui();
   const lim = 13, dx = (Math.random() - .5) * 2 * lim;
-  let on = null; if (r.edge !== null && r.edge < E.CLOSE && r.type !== 'slime') on = await teeter(me.id, r.survived, r.edge / E.CLOSE);
+  let on = null; const may = cur.floor > 0 && teeRow < 2; if (may && r.edge !== null && r.edge < E.CLOSE && r.type !== 'slime') { teeRow++; on = await teeter(me.id, r.survived, r.edge / E.CLOSE); } else teeRow = 0; // never on the first drop or three in a row: decided by what came before, not by this result
   if (!r.survived) return topple(r, me, on);
   if (on && r.edge < .05) banner('Held on', 'by a hair');
   wrap && tween(.3, t => { if (wrap) wrap.a = 1 - t; }).then(() => wrap = null);
